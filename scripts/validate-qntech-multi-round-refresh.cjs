@@ -83,3 +83,5 @@ if (!source.includes("recordQntechUiDiagnostic('import-completed'") ||
 }
 
 console.log('✓ QnTECH 단일일·기간 가져오기 완료 후 다회차 DB 강제 재조회 계약 유지');
+require('node:child_process').execFileSync(process.execPath,
+  [path.join(baseDir, 'scripts/test-daily-log-query-isolation.cjs')], { stdio: 'inherit' });

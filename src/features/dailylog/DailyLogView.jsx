@@ -12,6 +12,7 @@ const DailyLogView = ({ currentUser, templateName = '수질분석일지', title 
         selectedDates,
         handleDateClick,
         isManifestLoading,
+        isDateSelectionLocked,
         isPreviewAssetLoading,
         isOutputProcessing,
         outputJob,
@@ -74,6 +75,7 @@ const DailyLogView = ({ currentUser, templateName = '수질분석일지', title 
                              <Calendar 
                                 onClickDay={(value, event) => handleDateClick(value, event)}
                                 onActiveStartDateChange={({ activeStartDate }) => setCalendarActiveStartDate(activeStartDate)}
+                                tileDisabled={() => isDateSelectionLocked}
                                  tileClassName={({ date, view }) => {
                                     if (view === 'month') {
                                         const dStr = getFormattedDateString(date);

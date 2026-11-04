@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useMemo, useState } from 'react';
 import { DailyLogModel } from './DailyLogModel';
 import { SettingsModel } from '../settings/SettingsModel';
+import { useDailyLogPreview } from './useDailyLogPreview';
 
 function parseLocalDateString(value) {
     const normalized = String(value || '').trim();
@@ -47,13 +48,6 @@ export const useDailyLogViewModel = (currentUser, initialDate, templateName, sho
     const expectedPhotoCountPerSheet = isDailyWorkLog ? 0 : 4;
     const [selectedDates, setSelectedDates] = useState([today]);
     const [lastClickedDate, setLastClickedDate] = useState(today);
-    const [pages, setPages] = useState([]);
-    const [currentPageIndex, setCurrentPageIndex] = useState(0);
-    const [isManifestLoading, setIsManifestLoading] = useState(true);
-    const [manifestError, setManifestError] = useState('');
-    const [manifestErrorCode, setManifestErrorCode] = useState('');
-    const [pageRenderData, setPageRenderData] = useState(null);
-    const [isPreviewAssetLoading, setIsPreviewAssetLoading] = useState(false);
     const [isOutputProcessing, setIsOutputProcessing] = useState(false);
     const [outputJob, setOutputJob] = useState(null);
     const [outputFormat, setOutputFormat] = useState(isDailyWorkLog ? 'hwp' : 'excel');
@@ -62,8 +56,6 @@ export const useDailyLogViewModel = (currentUser, initialDate, templateName, sho
     const [localSite, setLocalSite] = useState({ id: '', name: '' });
     const [outputSites, setOutputSites] = useState([]);
     const [selectedOutputSiteId, setSelectedOutputSiteId] = useState('');
-    const [dashboardRows, setDashboardRows] = useState([]);
-    const [isDashboardLoading, setIsDashboardLoading] = useState(false);
     const requestContext = useMemo(() => {
         const selectedSite = outputSites.find((site) => String(site.id) === String(selectedOutputSiteId));
         const selectedSiteId = selectedSite?.id || currentUser?.site_id || localSite.id || '';
@@ -164,198 +156,49 @@ export const useDailyLogViewModel = (currentUser, initialDate, templateName, sho
         }
     }, [calendarActiveStartDate, templateName, siteName, requestContext]);
 
-    useEffect(() => {
-        let isDisposed = false;
+    const preview = useDailyLogPreview({ selectedDates, startDate: computedStartDate, endDate: computedEndDate,
+        templateName, siteName, requestContext });
+    const { pages, currentPage, currentPageIndex, setCurrentPageIndex, pageRenderData,
+        isManifestLoading, isPreviewAssetLoading, isDashboardLoading, manifestError, manifestErrorCode,
+        isDateSelectionLocked, renderData } = preview;
 
-        const loadManifest = async () => {
-            if (!selectedDates.length) {
-                setPages([]);
-                setCurrentPageIndex(0);
-                return;
-            }
-
-            setIsManifestLoading(true);
-            setManifestError('');
-            setManifestErrorCode('');
-
-            try {
-                const result = await DailyLogModel.fetchPreviewManifest(computedStartDate, computedEndDate, templateName, siteName, requestContext);
-                if (isDisposed) {
-                    return;
-                }
-
-                const nextPages = Array.isArray(result.pages) ? result.pages : [];
-                // 선택된 날짜에 포함된 페이지들만 필터링
-                const filteredPages = nextPages.filter(p => selectedDates.includes(p.date));
-                
-                setPages(filteredPages);
-                setCurrentPageIndex((prevIndex) => {
-                    if (!filteredPages.length) {
-                        return 0;
-                    }
-                    return Math.min(prevIndex, filteredPages.length - 1);
-                });
-            } catch (error) {
-                if (!isDisposed) {
-                    setPages([]);
-                    setCurrentPageIndex(0);
-                    setManifestErrorCode(error?.data?.code || '');
-                    setManifestError(error?.data?.userMessage || error?.data?.error || error?.message || '문서 페이지 정보를 불러오지 못했습니다.');
-                }
-            } finally {
-                if (!isDisposed) {
-                    setIsManifestLoading(false);
-                }
-            }
+    const dashboardRows = useMemo(() => pages.map((page) => {
+        const renderPage = renderData[page.pageKey] || null;
+        if (isDailyWorkLog) {
+            const bindings = renderPage?.bindings || {};
+            const hasFlowData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_FLOW_KEYS);
+            const hasAggregateData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_FLOW_AGGREGATE_KEYS);
+            const hasMaterialData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_MATERIAL_KEYS);
+            const hasPowerData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_POWER_KEYS);
+            const hasPrimaryData = hasFlowData || hasMaterialData || hasPowerData;
+            return {
+                id: page.pageKey,
+                date: page.date,
+                sheetLabel: '1장',
+                sheetCount: 1,
+                flowStatus: hasFlowData ? '입력됨' : '없음',
+                aggregateStatus: hasAggregateData ? '계산됨' : '없음',
+                materialStatus: hasMaterialData ? '반영됨' : '없음',
+                powerStatus: hasPowerData ? '입력됨' : '없음',
+                status: hasPrimaryData ? '작성 가능' : '데이터 없음',
+                hasFlowData, hasAggregateData, hasMaterialData, hasPowerData, hasPrimaryData,
+            };
+        }
+        const photoCount = Object.values(renderPage?.photoUrls || {}).filter(Boolean).length;
+        return {
+            id: page.pageKey,
+            date: page.date,
+            sheetLabel: `${page.pageNumberForDate}차`,
+            measurementOrder: page.measurementOrder,
+            groupLabel: page.sourceLabel || page.measurementGroup || '-',
+            rowCount: page.rowCount || 0,
+            locationCount: page.locationCount || 0,
+            photoCount,
+            photoStatus: `${photoCount}/${expectedPhotoCountPerSheet}`,
+            totalPagesForDate: page.totalPagesForDate || 0,
+            status: photoCount >= expectedPhotoCountPerSheet ? '생성 준비' : (photoCount > 0 ? '사진 확인' : '사진 없음'),
         };
-
-        loadManifest();
-
-        return () => {
-            isDisposed = true;
-        };
-    }, [selectedDates, computedStartDate, computedEndDate, templateName, siteName, requestContext]);
-
-    const currentPage = pages[currentPageIndex] || null;
-
-    useEffect(() => {
-        let isDisposed = false;
-
-        const loadPageRenderData = async () => {
-            if (!currentPage) {
-                setPageRenderData(null);
-                setIsPreviewAssetLoading(false);
-                return;
-            }
-
-            setIsPreviewAssetLoading(true);
-
-            try {
-                const result = await DailyLogModel.fetchPreviewPageData({
-                    date: currentPage.date,
-                    startDate: computedStartDate,
-                    endDate: computedEndDate,
-                    pageKey: currentPage.pageKey,
-                    templateName,
-                    siteName,
-                    ...requestContext,
-                });
-
-                if (!isDisposed) {
-                    setPageRenderData(result.page || null);
-                }
-            } catch {
-                if (!isDisposed) {
-                    setPageRenderData(null);
-                }
-            } finally {
-                if (!isDisposed) {
-                    setIsPreviewAssetLoading(false);
-                }
-            }
-        };
-
-        loadPageRenderData();
-
-        return () => {
-            isDisposed = true;
-        };
-    }, [currentPage, computedEndDate, computedStartDate, templateName, siteName, requestContext]);
-
-    useEffect(() => {
-        let isDisposed = false;
-
-        const loadDashboardRows = async () => {
-            if (!pages.length) {
-                setDashboardRows([]);
-                setIsDashboardLoading(false);
-                return;
-            }
-
-            setIsDashboardLoading(true);
-
-            try {
-                const rows = await Promise.all(pages.map(async (page) => {
-                    let renderPage = null;
-
-                    if (currentPage?.pageKey === page.pageKey && pageRenderData) {
-                        renderPage = pageRenderData;
-                    } else {
-                        try {
-                            const result = await DailyLogModel.fetchPreviewPageData({
-                                date: page.date,
-                                startDate: computedStartDate,
-                                endDate: computedEndDate,
-                                pageKey: page.pageKey,
-                                templateName,
-                                siteName,
-                                ...requestContext,
-                            });
-                            renderPage = result.page || null;
-                        } catch {
-                            renderPage = null;
-                        }
-                    }
-
-                    if (isDailyWorkLog) {
-                        const bindings = renderPage?.bindings || {};
-                        const hasFlowData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_FLOW_KEYS);
-                        const hasAggregateData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_FLOW_AGGREGATE_KEYS);
-                        const hasMaterialData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_MATERIAL_KEYS);
-                        const hasPowerData = hasNonEmptyBinding(bindings, DAILY_WORK_LOG_POWER_KEYS);
-                        const hasPrimaryData = hasFlowData || hasMaterialData || hasPowerData;
-
-                        return {
-                            id: page.pageKey,
-                            date: page.date,
-                            sheetLabel: '1장',
-                            sheetCount: 1,
-                            flowStatus: hasFlowData ? '입력됨' : '없음',
-                            aggregateStatus: hasAggregateData ? '계산됨' : '없음',
-                            materialStatus: hasMaterialData ? '반영됨' : '없음',
-                            powerStatus: hasPowerData ? '입력됨' : '없음',
-                            status: hasPrimaryData ? '작성 가능' : '데이터 없음',
-                            hasFlowData,
-                            hasAggregateData,
-                            hasMaterialData,
-                            hasPowerData,
-                            hasPrimaryData,
-                        };
-                    }
-
-                    const photoCount = Object.values(renderPage?.photoUrls || {}).filter(Boolean).length;
-
-                    return {
-                        id: page.pageKey,
-                        date: page.date,
-                        sheetLabel: `${page.pageNumberForDate}차`,
-                        measurementOrder: page.measurementOrder,
-                        groupLabel: page.sourceLabel || page.measurementGroup || '-',
-                        rowCount: page.rowCount || 0,
-                        locationCount: page.locationCount || 0,
-                        photoCount,
-                        photoStatus: `${photoCount}/${expectedPhotoCountPerSheet}`,
-                        totalPagesForDate: page.totalPagesForDate || 0,
-                        status: photoCount >= expectedPhotoCountPerSheet ? '생성 준비' : (photoCount > 0 ? '사진 확인' : '사진 없음'),
-                    };
-                }));
-
-                if (!isDisposed) {
-                    setDashboardRows(rows);
-                }
-            } finally {
-                if (!isDisposed) {
-                    setIsDashboardLoading(false);
-                }
-            }
-        };
-
-        loadDashboardRows();
-
-        return () => {
-            isDisposed = true;
-        };
-    }, [pages, currentPage, pageRenderData, computedStartDate, computedEndDate, templateName, siteName, expectedPhotoCountPerSheet, isDailyWorkLog, requestContext]);
+    }), [pages, renderData, expectedPhotoCountPerSheet, isDailyWorkLog]);
 
     const formatFormatDateForState = (d) => {
         const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -364,6 +207,7 @@ export const useDailyLogViewModel = (currentUser, initialDate, templateName, sho
     };
 
     const handleDateClick = (clickedDate, event) => {
+        if (!preview.tryBeginDateChange()) return;
         const dateStr = formatFormatDateForState(clickedDate);
         const normalizedClickedDate = cloneDateOnly(clickedDate);
         
@@ -546,6 +390,7 @@ export const useDailyLogViewModel = (currentUser, initialDate, templateName, sho
         pageIndicator,
         selectedDateLabel,
         isManifestLoading,
+        isDateSelectionLocked,
         isPreviewAssetLoading,
         isOutputProcessing,
         outputJob,
