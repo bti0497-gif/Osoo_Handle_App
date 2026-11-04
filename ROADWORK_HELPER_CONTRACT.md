@@ -40,3 +40,14 @@ This file protects the working roadwork input helper. Do not change these rules 
 - Opening the roadwork helper must read its URL and direction-scoped credentials only from the local database through the roadwork IPC handlers.
 - Opening the roadwork helper must never wait for Google Sheets, `SettingsModel`, `/api/settings`, or another network configuration request.
 - A violation of this local-only page-open contract must fail `scripts/validate-directional-web-credentials.cjs` and therefore block the release validation.
+
+## DOM 기반 로그인 단계 판정 (2026-11-04)
+
+- 로그인 대기, 인증 대기, 확인 중, 업무 화면 확인, 재인증 필요, 판정 불가를 구분한다. URL 변경이나 HTTP 200만으로 로그인 성공/세션 만료를 확정하지 않는다.
+- 인증 입력창이 보이면 업무 화면보다 우선한다. 비밀번호/인증번호 값은 진단 수집 대상이 아니다. 인증번호 입력·로그인 제출·인증창 자동 닫기는 수행하지 않는다.
+- 업무 화면/재인증 판정은 최소 750ms 간격의 두 관측으로 확인한다. 현재 알려진 일지 DOM 또는 로그아웃 및 사용자 표시를 근거로 하며, 다른 화면이나 접근 불가 iframe은 판정 불가로 남긴다. 실제 현장별 DOM 호환성은 후속 진단으로 확인한다.
+- 화면 이동/인증 대기에는 유지 요청을 중지한다. 업무 화면 확인 후 렌더러의 단일 4분 주기로 요청하며 Electron에서는 파티션별 요청을 하나로 합치고 10초 제한과 중단 신호를 적용한다.
+- 재인증 화면이 확인되면 업무 진입 경로로 읽기 전용 확인 요청을 한 번 수행한다. 성공 응답도 업무 인증 완료의 증거는 아니다. 쿠키 삭제/강제 로그인/업무 자동 저장은 하지 않는다.
+- DOM 조회는 5초 제한을 두며 이전 화면/폐기된 webview의 결과는 반영하지 않는다. 자격정보 조회 후에도 현재 화면과 인증창 유무를 다시 확인한 뒤에만 로그인 필드를 채운다.
+- 진단은 단계 변경과 30분 요약에 허용된 boolean 표식만 기록한다. 로그인 페이지 관측과 유지 요청의 통신 실패를 구분하고 원인 불명의 실패를 이중인증/세션 만료로 단정하지 않는다.
+- .NET 전환 시에도 이 상태 전이와 관측/통신 증거 구분을 유지한다. 순수 판정 시험 및 Electron 모의 시험은 실제 인증이나 운영 데이터 변경 없이 실행한다.

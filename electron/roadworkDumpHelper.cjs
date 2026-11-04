@@ -12,6 +12,7 @@ const APP_DATA_DIR_NAME = 'Osoo_Handle_App';
 const ROADWORK_PARTITION_PREFIX = 'persist:osoo-roadwork';
 const ROADWORK_KEEP_ALIVE_MS = 4 * 60 * 1000;
 const roadworkKeepAliveTimers = new Map();
+const roadworkKeepAliveRequests = new Map();
 const registeredRoadworkPartitions = new Set();
 const roadworkPhotoTokens = new Map();
 
@@ -103,15 +104,33 @@ function stopRoadworkKeepAlive(partition) {
   const timer = roadworkKeepAliveTimers.get(partition);
   if (timer) clearInterval(timer);
   roadworkKeepAliveTimers.delete(partition);
+  roadworkKeepAliveRequests.get(partition)?.controller.abort();
 }
 
-async function pingRoadworkSession(partition, targetUrl) {
+function pingRoadworkSession(partition, targetUrl) {
+  const pending = roadworkKeepAliveRequests.get(partition);
+  if (pending && !pending.controller.signal.aborted) return pending.promise;
+  const controller = new AbortController();
+  const request = { controller, promise: null };
+  request.promise = performRoadworkSessionPing(partition, targetUrl, controller.signal).finally(() => {
+    if (roadworkKeepAliveRequests.get(partition) === request) roadworkKeepAliveRequests.delete(partition);
+  });
+  roadworkKeepAliveRequests.set(partition, request);
+  return request.promise;
+}
+
+async function performRoadworkSessionPing(partition, targetUrl, signal) {
   const checkedAt = new Date().toISOString();
+  const deadline = AbortSignal.timeout(10000);
+  const requestSignal = AbortSignal.any([signal, deadline]);
   try {
     const roadworkSession = session.fromPartition(partition);
     if (typeof roadworkSession.fetch === 'function') {
-      const response = await roadworkSession.fetch(targetUrl, { method: 'GET', redirect: 'follow' });
-      await response.arrayBuffer();
+      const response = await roadworkSession.fetch(targetUrl, { method: 'GET', redirect: 'follow',
+        credentials: 'include', cache: 'no-store', signal: requestSignal });
+      // This is transport evidence only, never proof of completed authentication.
+      // Do not retain response HTML or inspect authentication input values.
+      await response.body?.cancel();
       let finalOrigin = '';
       let finalPath = '';
       try {
@@ -542,16 +561,24 @@ function registerRuntimeHandlers(ipcMain, app) {
 
   ipcMain.handle('roadwork:keepSessionAlive', async (_event, payload = {}) => {
     const partition = normalizeRoadworkPartition(payload.partition);
+    if (payload.enabled === false) {
+      stopRoadworkKeepAlive(partition);
+      return { success: true, partition, suspended: true };
+    }
     const targetUrl = String(payload.url || '').trim();
     if (!/^https:\/\/nwpo\.ex\.co\.kr(?::\d+)?\//i.test(targetUrl)) {
       return { success: false, error: '허용되지 않은 도로공사 세션 URL입니다.' };
     }
 
     registeredRoadworkPartitions.add(partition);
-    stopRoadworkKeepAlive(partition);
-    roadworkKeepAliveTimers.set(partition, setInterval(() => {
-      void pingRoadworkSession(partition, targetUrl);
-    }, ROADWORK_KEEP_ALIVE_MS));
+    // New renderer owns one DOM-gated schedule. Preserve legacy registration
+    // only for older callers, never create a second timer for probe-only calls.
+    if (payload.probeOnly !== true) {
+      stopRoadworkKeepAlive(partition);
+      roadworkKeepAliveTimers.set(partition, setInterval(() => {
+        void pingRoadworkSession(partition, targetUrl);
+      }, ROADWORK_KEEP_ALIVE_MS));
+    }
     const check = await pingRoadworkSession(partition, targetUrl);
     return { success: true, partition, check };
   });

@@ -53,7 +53,22 @@ function dispatchFieldEvents(...fields) {
   }
 }
 
+function isEligibleLogin(usernameField, passwordField) {
+  if (!/^\/security\/login\.do$/i.test(location.pathname)) return false;
+  const visible = node => node?.isConnected && node.getClientRects().length > 0
+    && getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden';
+  if (!visible(usernameField) || !visible(passwordField)) return false;
+  const verification = Array.from(document.querySelectorAll('input,button,[role="dialog"],[role="alert"]')).some(node => {
+    if (!visible(node)) return false;
+    const identifiers = ['id', 'name', 'autocomplete', 'placeholder', 'aria-label'].map(key => node.getAttribute(key) || '').join(' ');
+    const label = node.tagName === 'INPUT' ? '' : String(node.textContent || '').slice(0, 1000);
+    return /one-time-code|\botp\b|auth.?code|cert.?code|verification.?code|인증번호|인증코드|이중인증|2차\s*인증/i.test(identifiers + ' ' + label);
+  });
+  return !verification && document.querySelector('input[type="password"]') === passwordField;
+}
+
 async function fillLoginFields(usernameField, passwordField) {
+  if (!isEligibleLogin(usernameField, passwordField)) return false;
   const res = await ipcRenderer.invoke('roadwork:getCredentials');
   if (!res?.success || !res.userId || !res.password) {
     return false;
@@ -65,6 +80,8 @@ async function fillLoginFields(usernameField, passwordField) {
     return false;
   }
 
+  // Credential lookup can finish after navigation or an MFA dialog appeared.
+  if (!isEligibleLogin(usernameField, passwordField)) return false;
   setNativeValue(usernameField, userId);
   setNativeValue(passwordField, password);
   dispatchFieldEvents(usernameField, passwordField);
@@ -80,11 +97,23 @@ function setupAutofill() {
   async function checkAndAutofill() {
     if (pending) return;
 
+    // Only the actual login route is eligible. Never touch fields on an MFA,
+    // verification or work screen, even if it contains a password-type input.
+    if (!/^\/security\/login\.do$/i.test(location.pathname)) return;
+    const visible = input => input.getClientRects().length > 0
+      && getComputedStyle(input).display !== 'none' && getComputedStyle(input).visibility !== 'hidden';
+    const verificationVisible = Array.from(document.querySelectorAll('input:not([type="hidden"])')).some(input => {
+      if (!visible(input)) return false;
+      const identifiers = ['id', 'name', 'autocomplete', 'placeholder', 'aria-label'].map(key => input.getAttribute(key) || '').join(' ');
+      return /one-time-code|\botp\b|auth.?code|cert.?code|verification.?code|인증번호|인증코드/i.test(identifiers);
+    });
+    if (verificationVisible) return;
+
     const passwordField = document.querySelector('input[type="password"]');
-    if (!passwordField || passwordField.dataset.roadworkAutofilled === 'true') return;
+    if (!passwordField || !visible(passwordField) || passwordField.dataset.roadworkAutofilled === 'true') return;
 
     const usernameField = findUsernameField(passwordField);
-    if (!usernameField) return;
+    if (!usernameField || !visible(usernameField)) return;
 
     pending = true;
     try {

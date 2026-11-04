@@ -3,8 +3,10 @@ import { rememberRoadworkSessionUrl } from './roadworkSessionBridge';
 import { hasRoadworkFillData, summarizeRoadworkData, useRoadworkHelperViewModel } from './useRoadworkHelperViewModel';
 import { RoadworkHelperModel } from './RoadworkHelperModel';
 import { capturePhotoInputDiagnostic } from './photoInputDiagnostic';
-import { inspectRoadworkResponse, ROADWORK_PAGE_EVIDENCE_SCRIPT } from './roadworkSessionEvidence';
+import { ROADWORK_PAGE_EVIDENCE_SCRIPT } from './roadworkSessionEvidence';
 import { useRoadworkActionEvidence } from './useRoadworkActionEvidence';
+import { initialRoadworkWorkflow } from './roadworkSessionWorkflow';
+import { useRoadworkSessionWorkflow } from './useRoadworkSessionWorkflow';
 import './components/RoadworkHelperModal.css';
 
 const DEFAULT_ROADWORK_URL = 'https://nwpo.ex.co.kr:5002/index.jsp';
@@ -23,43 +25,6 @@ function resolveRoadworkEntryUrl(value) {
     return DEFAULT_ROADWORK_URL;
   }
 }
-
-const ROADWORK_KEEP_ALIVE_SCRIPT = `
-(() => {
-  const url = new URL('/websquare/websquare.jsp', location.origin);
-  url.searchParams.set('roadworkKeepAlive', Date.now());
-  return fetch(url.toString(), {
-    method: 'GET',
-    credentials: 'include',
-    cache: 'no-store',
-  }).then(async (response) => {
-    let finalOrigin = '';
-    let finalPath = '';
-    try {
-      const finalUrl = new URL(response.url || url.toString());
-      finalOrigin = finalUrl.origin;
-      finalPath = finalUrl.pathname;
-    } catch {}
-    return {
-      ...await (${inspectRoadworkResponse.toString()})(response),
-      success: response.ok,
-      statusCode: response.status,
-      finalOrigin,
-      finalPath,
-      redirectedToLogin: /\\/security\\/login\\.do(?:[?#]|$)/i.test(response.url || ''),
-      checkedAt: new Date().toISOString(),
-    };
-  }).catch((error) => ({
-    success: false,
-    statusCode: 0,
-    finalOrigin: '',
-    finalPath: '',
-    redirectedToLogin: false,
-    checkedAt: new Date().toISOString(),
-    errorName: String(error?.name || 'Error').slice(0, 80),
-  }));
-})()
-`;
 
 const toRoadworkPagePath = (value) => {
   try {
@@ -1052,7 +1017,8 @@ export default function RoadworkHelperView({ currentUser }) {
   const hasLoadedPageRef = useRef(false);
   const loadFailureTimerRef = useRef(null);
   const lastNonLoginUrlRef = useRef('');
-  const lastAuthMarkerLogAtRef = useRef(0);
+  const sessionWorkflowRef = useRef(initialRoadworkWorkflow());
+  const keepAliveGenerationRef = useRef(0);
   const navigationEvidenceRef = useRef([]);
   const lastKeepAliveCheckRef = useRef(null);
   const lastKeepAliveRegistrationRef = useRef({ path: '', at: 0 });
@@ -1199,8 +1165,19 @@ export default function RoadworkHelperView({ currentUser }) {
       });
   }, [activeSiteId, currentUserSiteId, recordRoadworkDiagnostic, roadworkPartition, windowSiteId]);
 
+  const suspendRoadworkKeepAlive = React.useCallback(() => {
+    keepAliveGenerationRef.current++;
+    lastKeepAliveRegistrationRef.current = { path: '', at: 0 };
+    void window.electronAPI?.invokeRoadwork?.('roadwork:keepSessionAlive', {
+      partition: roadworkPartition, enabled: false,
+    }).catch(() => {});
+  }, [roadworkPartition]);
+
   const registerRoadworkKeepAlive = React.useCallback((currentUrl, trigger) => {
-    if (!window.electronAPI?.invokeRoadwork || !currentUrl) return;
+    const expectedPhase = trigger === 'unexpected-login-probe' ? 'reauth-required' : 'authenticated';
+    if (!window.electronAPI?.invokeRoadwork || !currentUrl || sessionWorkflowRef.current.phase !== expectedPhase) return;
+    const owner = sessionWorkflowRef.current;
+    const requestGeneration = keepAliveGenerationRef.current;
     const currentPath = toRoadworkPagePath(currentUrl);
     const now = Date.now();
     if (
@@ -1209,20 +1186,24 @@ export default function RoadworkHelperView({ currentUser }) {
     ) return;
 
     lastKeepAliveRegistrationRef.current = { path: currentPath, at: now };
-    lastNonLoginUrlRef.current = currentUrl;
+    if (expectedPhase === 'authenticated') lastNonLoginUrlRef.current = currentUrl;
     window.electronAPI.invokeRoadwork('roadwork:keepSessionAlive', {
       partition: roadworkPartition,
-      url: currentUrl,
+      url: new URL('/websquare/websquare.jsp', currentUrl).toString(),
+      probeOnly: true,
     }).then((response) => {
+      if (keepAliveGenerationRef.current !== requestGeneration || sessionWorkflowRef.current.phase !== expectedPhase) return;
       const check = normalizeKeepAliveCheck(response?.check, 'electron-session-fetch');
       lastKeepAliveCheckRef.current = check;
       recordRoadworkDiagnostic(
         check.success && !check.redirectedToLogin
           ? 'session-keepalive-checked'
           : 'session-keepalive-failed',
-        { trigger, pagePath: currentPath, ...check },
+        { trigger, pagePath: currentPath, workflowPhase: owner.phase, confidence: owner.confidence,
+          authenticationConfirmed: expectedPhase === 'authenticated', confirmationSource: 'dom-workflow', transportOnly: true, ...check },
       );
     }).catch((error) => {
+      if (keepAliveGenerationRef.current !== requestGeneration || sessionWorkflowRef.current.phase !== expectedPhase) return;
       const check = normalizeKeepAliveCheck({ errorName: error?.name || 'Error' }, 'electron-session-fetch');
       lastKeepAliveCheckRef.current = check;
       recordRoadworkDiagnostic('session-keepalive-failed', {
@@ -1233,13 +1214,19 @@ export default function RoadworkHelperView({ currentUser }) {
     });
   }, [recordRoadworkDiagnostic, roadworkPartition]);
 
+  const sessionWorkflow = useRoadworkSessionWorkflow({ webviewRef,
+    generation: `${roadworkPartition}-${webviewUrl}-${preloadPath}-${webviewGeneration}`,
+    workflowRef: sessionWorkflowRef, actionEvidenceRef: portalActionEvidenceRef,
+    recordDiagnostic: recordRoadworkDiagnostic, registerKeepAlive: registerRoadworkKeepAlive,
+    suspendKeepAlive: suspendRoadworkKeepAlive });
+
   const recordUnexpectedLogin = React.useCallback(async (source, currentUrl) => {
     const now = Date.now();
     if (now - lastUnexpectedLoginAtRef.current < 1500) return;
     lastUnexpectedLoginAtRef.current = now;
 
     const precedingCheck = lastKeepAliveCheckRef.current;
-    let check = precedingCheck;
+    const check = precedingCheck;
     let pageEvidence = { status: 'unavailable' };
     try {
       const webview = webviewRef.current;
@@ -1248,21 +1235,8 @@ export default function RoadworkHelperView({ currentUser }) {
       }
     } catch { /* best-effort read-only DOM markers */ }
     const previousUrl = lastNonLoginUrlRef.current;
-    if (window.electronAPI?.invokeRoadwork && previousUrl) {
-      try {
-        const response = await window.electronAPI.invokeRoadwork('roadwork:keepSessionAlive', {
-          partition: roadworkPartition,
-          url: previousUrl,
-        });
-        check = normalizeKeepAliveCheck(response?.check, 'unexpected-login-probe');
-        lastKeepAliveCheckRef.current = check;
-      } catch (error) {
-        check = normalizeKeepAliveCheck({ errorName: error?.name || 'Error' }, 'unexpected-login-probe');
-        lastKeepAliveCheckRef.current = check;
-      }
-    }
 
-    recordRoadworkDiagnostic('session-unexpected-login-page', {
+    recordRoadworkDiagnostic('session-login-page-observed', {
       source,
       pagePath: toRoadworkPagePath(currentUrl),
       previousPagePath: toRoadworkPagePath(previousUrl),
@@ -1270,7 +1244,9 @@ export default function RoadworkHelperView({ currentUser }) {
       precedingCheck,
       sessionStage: lastLoginPageExitAtRef.current ? 'returned-after-login-page-exit' : 'initial-login-wait',
       lastLoginPageExitAt: lastLoginPageExitAtRef.current,
-      authenticationConfirmed: false,
+      authenticationConfirmed: sessionWorkflowRef.current.phase === 'authenticated',
+      previouslyAuthenticated: sessionWorkflowRef.current.everAuthenticated,
+      workflowPhase: sessionWorkflowRef.current.phase,
       navigationEvidence: navigationEvidenceRef.current.slice(-8),
       recentPortalActions: portalActionEvidenceRef.current.filter((item) => now - Date.parse(item.at) < 120000),
       logoutIntentObserved: portalActionEvidenceRef.current.some((item) => item.kind === 'logout-intent' && now - Date.parse(item.at) < 120000),
@@ -1278,7 +1254,7 @@ export default function RoadworkHelperView({ currentUser }) {
       pageEvidence,
       interpretation: 'HTTP success and portal shell path do not prove an authenticated session; markers are heuristic evidence only.',
     });
-  }, [recordRoadworkDiagnostic, roadworkPartition, portalActionEvidenceRef]);
+  }, [recordRoadworkDiagnostic, portalActionEvidenceRef]);
 
   const clearPendingLoadFailure = React.useCallback(() => {
     if (loadFailureTimerRef.current) window.clearTimeout(loadFailureTimerRef.current);
@@ -1328,44 +1304,6 @@ export default function RoadworkHelperView({ currentUser }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleRefresh]);
 
-  useEffect(() => {
-    const intervalId = window.setInterval(() => {
-      const webview = webviewRef.current;
-      if (!webview) return;
-      webview.executeJavaScript(ROADWORK_KEEP_ALIVE_SCRIPT).then((result) => {
-        const check = normalizeKeepAliveCheck(result, 'renderer-fetch');
-        lastKeepAliveCheckRef.current = check;
-        if (!check.success || check.redirectedToLogin) {
-          recordRoadworkDiagnostic('session-keepalive-failed', {
-            trigger: 'interval',
-            pagePath: toRoadworkPagePath(webview.getURL?.()),
-            sessionStage: /\/security\/login\.do(?:[?#]|$)/i.test(webview.getURL?.() || '')
-              ? (lastLoginPageExitAtRef.current ? 'returned-after-login-page-exit' : 'initial-login-wait') : 'non-login-page-observed',
-            lastLoginPageExitAt: lastLoginPageExitAtRef.current,
-            authenticationConfirmed: false,
-            ...check,
-          });
-        } else if ((check.loginFormMarker || check.loginRedirectMarker || check.sessionExpiryMarker)
-          && Date.now() - lastAuthMarkerLogAtRef.current >= 30 * 60 * 1000) {
-          lastAuthMarkerLogAtRef.current = Date.now();
-          recordRoadworkDiagnostic('session-keepalive-auth-markers', {
-            trigger: 'interval', pagePath: toRoadworkPagePath(webview.getURL?.()), ...check,
-            interpretation: 'Response contained login/expiry markers despite HTTP success; not a confirmed authentication failure.',
-          });
-        }
-      }).catch((error) => {
-        const check = normalizeKeepAliveCheck({ errorName: error?.name || 'Error' }, 'renderer-fetch');
-        lastKeepAliveCheckRef.current = check;
-        recordRoadworkDiagnostic('session-keepalive-failed', {
-          trigger: 'interval',
-          pagePath: toRoadworkPagePath(webview.getURL?.()),
-          ...check,
-        });
-      });
-    }, 4 * 60 * 1000);
-
-    return () => window.clearInterval(intervalId);
-  }, [recordRoadworkDiagnostic]);
 
   useEffect(() => {
     const intervalId = window.setInterval(async () => {
@@ -1564,7 +1502,8 @@ export default function RoadworkHelperView({ currentUser }) {
 
   const handleAutoFill = React.useCallback(async () => {
     const webview = webviewRef.current;
-    if (!webview || isFilling || !roadworkStatus.canAutoFill || roadworkStatus.date !== vm.date || !vm.hasFillData) return;
+    if (sessionWorkflowRef.current.phase !== 'authenticated' || !webview || isFilling || !roadworkStatus.canAutoFill || roadworkStatus.date !== vm.date || !vm.hasFillData) return;
+    const inputGeneration = keepAliveGenerationRef.current;
 
     let currentPhase = 'data-fill';
     try {
@@ -1601,6 +1540,12 @@ export default function RoadworkHelperView({ currentUser }) {
         return;
       }
       const pageStatusBeforeApply = await webview.executeJavaScript(ROADWORK_STATUS_SCRIPT);
+      if (webviewRef.current !== webview || keepAliveGenerationRef.current !== inputGeneration
+        || sessionWorkflowRef.current.phase !== 'authenticated') {
+        recordRoadworkDiagnostic('auto-fill-aborted-authentication-changed', { requestedDate: roadworkStatus.date });
+        setStatusMessage('로그인 또는 화면 상태가 바뀌어 입력을 중단했습니다. 업무 화면을 확인해 주세요.');
+        return;
+      }
       if (pageStatusBeforeApply?.date !== roadworkStatus.date || !pageStatusBeforeApply?.canAutoFill) {
         recordRoadworkDiagnostic('auto-fill-aborted-page-date-changed-during-query', {
           selectedDate: roadworkStatus.date,
@@ -1814,7 +1759,7 @@ export default function RoadworkHelperView({ currentUser }) {
   const newButtonRect = roadworkStatus.newButtonRect;
   const showAutoFill = Boolean(webviewUrl && newButtonRect);
   const isOutsideDailyLog = Boolean(webviewUrl && !roadworkStatus.isDailyLog);
-  const disableAutoFill = !roadworkStatus.date || !roadworkStatus.canAutoFill || roadworkStatus.date !== vm.date || vm.loading || isFilling || Boolean(vm.error) || !vm.hasFillData;
+  const disableAutoFill = sessionWorkflow.phase !== 'authenticated' || !roadworkStatus.date || !roadworkStatus.canAutoFill || roadworkStatus.date !== vm.date || vm.loading || isFilling || Boolean(vm.error) || !vm.hasFillData;
   const autoFillLabel = !roadworkStatus.date
     ? '일자 확인 중'
     : vm.loading

@@ -130,3 +130,5 @@ assert.equal(legacyFallbackCredential.password, 'legacy');
 
 db.close();
 console.log('PASS roadwork opens from local credentials only and directional web credentials are isolated by site_id');
+require('node:child_process').execFileSync(process.execPath, [path.join(__dirname, 'test-roadwork-session-workflow.cjs')], { stdio: 'inherit' });
+require('node:child_process').execFileSync(process.execPath, [path.join(__dirname, 'test-roadwork-session-runtime.cjs')], { stdio: 'inherit' });
