@@ -27,7 +27,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 {
     private const string StartupRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string StartupRegistryName = "OsooDiagnosticTray";
-    private const string DiagnosticScriptRelativePath = "tools/diagnostic-archive/import-drive-diagnostics.cjs";
+    private const string DiagnosticScriptRelativePath = "tools/diagnostic-archive/collect-both.cjs";
     private static readonly TimeZoneInfo KoreaTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Korea Standard Time");
     private static readonly TimeSpan CollectionStart = new(9, 0, 0);
     private static readonly TimeSpan LastPollStartExclusive = new(18, 46, 0);
@@ -256,6 +256,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             startInfo.ArgumentList.Add("--month");
             startInfo.ArgumentList.Add(startedAt.Month.ToString("00", CultureInfo.InvariantCulture));
             startInfo.ArgumentList.Add("--exit-if-empty");
+            startInfo.ArgumentList.Add("--include-backlog");
 
             using var process = new Process { StartInfo = startInfo };
             if (!process.Start()) throw new InvalidOperationException("Node.js 수집기를 시작하지 못했습니다.");
@@ -295,29 +296,29 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
             using var resultDocument = JsonDocument.Parse(stdout);
             var root = resultDocument.RootElement;
-            var selected = ReadInt(root, "selectedFileCount");
-            if (ReadBool(root, "skippedEmpty"))
+            var results = new List<string>();
+            foreach (var (key,label) in new[]{("wastewater","오수처리장"),("jindan","진단앱")})
             {
-                _lastResult = $"{startedAt:yyyy-MM-dd HH:mm} 확인: 새 진단로그가 없습니다.";
-                SetStatus($"진단 수집기: 새 로그 없음 · {startedAt:HH:mm}");
-                AppendActivity("INFO", "새 진단로그 없음");
-                return;
+                var row = root.GetProperty(key);
+                var failed = ReadBool(row,"failed");
+                var summary = failed ? $"{label} 수집 실패" :
+                    $"{label} 파일 {ReadInt(row,"files")}개 · 적재 {ReadInt(row,"events")}건 · 정리 {ReadInt(row,"deleted")}개";
+                if (!failed && key == "jindan" && ReadInt(row, "mismatches") > 0)
+                    summary += $" · 형식 불일치 {ReadInt(row, "mismatches")}줄";
+                AppendActivity(failed ? "ERROR" : "INFO",summary);
+                results.Add(summary);
             }
-
-            var inserted = ReadInt(root, "insertedEventCount");
-            var deleted = ReadInt(root, "driveFilesDeleted");
-            var reportPath = ReadString(root, "reportPath");
-            _lastResult = $"확인 시각: {startedAt:yyyy-MM-dd HH:mm} KST\r\n" +
-                          $"처리 파일: {selected}개\r\n저장 이벤트: {inserted}건\r\n" +
-                          $"Drive 원본 삭제: {deleted}개\r\n보고서: {reportPath}";
-            SetStatus($"진단 수집기: {selected}개 처리 · {startedAt:HH:mm}");
-            AppendActivity("INFO", $"분석 완료 files={selected}, events={inserted}, deleted={deleted}");
-            if (selected > 0)
+            var previousReport = ReadString(root.GetProperty("wastewater"), "reportPath");
+            _lastResult = $"확인 시각: {startedAt:yyyy-MM-dd HH:mm} KST\r\n" + string.Join(Environment.NewLine, results);
+            if (!string.IsNullOrEmpty(previousReport)) _lastResult += Environment.NewLine + "오수처리장 보고서: " + previousReport;
+            if (root.EnumerateObject().Any(p => ReadInt(p.Value, "files") > 0 || ReadBool(p.Value, "failed")))
             {
-                _notifyIcon.BalloonTipTitle = "진단로그 분석 완료";
-                _notifyIcon.BalloonTipText = $"{selected}개 파일, {inserted}건 저장 후 원본 {deleted}개를 정리했습니다.";
+                _notifyIcon.BalloonTipTitle = "진단로그 수집 결과";
+                _notifyIcon.BalloonTipText = string.Join(Environment.NewLine, results);
                 _notifyIcon.ShowBalloonTip(5000);
             }
+            SetStatus(string.Join(" / ",results));
+
         }
         catch (Exception error)
         {

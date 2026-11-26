@@ -31,9 +31,9 @@ const DIAGNOSTIC_FILE_SUFFIX = '_diagnostics.jsonl';
 const DEFAULT_ISSUE_LIMIT = 80;
 const ARCHIVE_DB_PATH = path.join(APP_DATA_ROOT, 'diagnostic-analysis', 'diagnostics.db');
 
-function openArchiveDatabase() {
-  fs.mkdirSync(path.dirname(ARCHIVE_DB_PATH), { recursive: true });
-  const db = openIsolatedDatabase(ARCHIVE_DB_PATH);
+function openArchiveDatabase(databasePath = ARCHIVE_DB_PATH) {
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  const db = openIsolatedDatabase(databasePath);
   db.pragma('journal_mode = WAL');
   db.exec(`
     CREATE TABLE IF NOT EXISTS drive_diagnostic_events (
@@ -505,6 +505,7 @@ if (require.main === module) {
 
 module.exports = {
   ARCHIVE_DB_PATH,
+  listDriveFiles, downloadDriveText, openIsolatedDatabase,
   openArchiveDatabase,
   parseArgs,
   parseJsonl,
