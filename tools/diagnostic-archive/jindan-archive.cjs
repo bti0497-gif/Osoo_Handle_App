@@ -9,6 +9,20 @@ const events = new Set('app.start app.exit app.failure module.version environmen
 const phases = new Set(['start','success','failure','cancelled','info','other']);
 const reasons = new Set('Unexpected Unresponsive Terminated Crashed LaunchFailed OutOfMemory ProfileDeleted Unknown Normal'.split(' '));
 const known = (v, allowed) => allowed.has(v) ? v : 'other';
+const numericFields = new Set('page pages items bytes zoom processExitCode memoryBytes availableBytes totalMemoryBytes dpi revision httpStatus'.split(' '));
+const operations = new Set('BrowserProcessExited RenderProcessExited RenderProcessUnresponsive FrameRenderProcessExited UtilityProcessExited SandboxHelperProcessExited GpuProcessExited PpapiPluginProcessExited PpapiBrokerProcessExited UnknownProcessExited Worker Studio paragraph table picture Application Dispatcher AppDomain TaskScheduler installed development analyze restore recover preview specification locate inspectMaterial edit convert Editing Comparison Analysis Work Worker EditorInitialization EditorOpen EditorRender EditorCommand EditorSave applyAiDraft fillTableData replacePicture applyRoleStylePortfolio highlight focus focusPicture history replaceTextByAddress formatText table image aiDraft select report render command'.split(' '));
+function safeContext(ctx) {
+  const result={};
+  for(const [key,value] of Object.entries(ctx??{})){
+    if(numericFields.has(key)&&Number.isSafeInteger(value))result[key]=value;
+    if(['draftSha256','sourceSha256'].includes(key)&&typeof value==='string'&&/^[0-9a-f]{64}$/i.test(value))result[key]=value;
+    if(['webview','dotnet','windows','beforeVersion','afterVersion'].includes(key)&&typeof value==='string'&&/^\d+(?:\.\d+){1,3}$/.test(value))result[key]=value;
+    if(['operation','stage','install','kind'].includes(key))result[key]=known(value,operations);
+    if(key==='reason')result.reason=known(value,reasons);
+    if(key==='moduleId')result.moduleId=known(value,modules);
+  }
+  return result;
+}
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 function classify(line) {
   try {
@@ -23,10 +37,14 @@ function classify(line) {
     // Store only operational metadata. A malformed line is counted without retaining its body.
     const symbol = v => typeof v === 'string' && /^[a-zA-Z0-9_.-]{1,72}$/.test(v) ? v : 'other';
     const version = v => typeof v==='string' && /^\d+(?:\.\d+){1,3}$/.test(v) ? v : 'unknown';
-    return {runId:e.runId,seq:e.seq,time:new Date(e.time).toISOString(),elapsedMs:e.elapsedMs,app:e.app,module:known(e.module,modules),appVersion:version(e.appVersion),moduleVersion:version(e.moduleVersion),
+    const identifier = v=>typeof v==='string' && /^[A-Za-z0-9_.$+<>|`-]{1,256}$/.test(v)?v:'other';
+    const error=e.error && Number.isSafeInteger(e.error.hresult)?{
+      type:identifier(e.error.type),hresult:e.error.hresult,site:(Array.isArray(e.error.site)?e.error.site:[]).slice(0,5)
+        .map(f=>({method:identifier(f.method),line:Number.isSafeInteger(f.line)?f.line:0}))}:null;
+    return {ctx:safeContext(e.ctx),error,repeat:Number.isSafeInteger(e.repeat)?e.repeat:1,runId:e.runId,seq:e.seq,time:new Date(e.time).toISOString(),elapsedMs:e.elapsedMs,app:e.app,module:known(e.module,modules),appVersion:version(e.appVersion),moduleVersion:version(e.moduleVersion),
       event:known(e.event,events),phase:e.phase,code:e.code==null?null:symbol(e.code),
       reason:known(e.ctx?.reason,reasons),exitCode:Number.isInteger(e.ctx?.processExitCode)?e.ctx.processExitCode:null,
-      flow:(Array.isArray(e.flow)?e.flow:[]).slice(-200).map(f=>({seq:f.seq,event:known(f.event,events),phase:f.phase}))};
+      flow:(Array.isArray(e.flow)?e.flow:[]).slice(-200).map(f=>({seq:f.seq,module:known(f.module,modules),event:known(f.event,events),phase:f.phase,ctx:safeContext(f.ctx)}))};
   } catch { return null; }
 }
 
