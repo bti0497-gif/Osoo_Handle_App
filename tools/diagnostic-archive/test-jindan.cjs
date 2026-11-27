@@ -2,7 +2,18 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
 const {collect}=require('./jindan-archive.cjs'),legacy=require('./import-drive-diagnostics.cjs');
 
+// The active tray and its DB are outside this synthetic test. Only inspect diagnostic file metadata.
+function productionLogSnapshot() {
+ const paths=[['Deojon','Jindan','diagnostics'],['ReportStudio','logs'],['Deojon','Jindan','Wpf','diagnostics']];
+ return paths.flatMap(parts=>{
+   const base=path.join(process.env.LOCALAPPDATA||os.tmpdir(),...parts);
+   return fs.existsSync(base)?fs.readdirSync(base).filter(n=>n.endsWith('.jsonl')).sort().map(n=>{
+     const f=fs.statSync(path.join(base,n));return [parts.join('/'),n,f.size,f.mtimeMs];
+   }):[];
+ });
+}
 async function test(source){
+ const before=productionLogSnapshot();
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'jindan-archive-test-'));
  if(source && fs.statSync(source).isDirectory()) {
    const root=path.join(source,'진단앱로그'),matches=[];
@@ -37,6 +48,6 @@ async function test(source){
  assert(monthly.events>=1);assert(monthly.failures.some(f=>f.flow.length));assert.equal(monthly.mismatches,2);
  const verify=legacy.openIsolatedDatabase(database);
  assert.equal(verify.prepare('SELECT COUNT(*) AS n FROM drive_diagnostic_events').get().n,1);
- verify.close();console.log(JSON.stringify({source:source?'fake-host-upload':'synthetic',legacyRows:1,events:monthly.events,mismatches:monthly.mismatches,failures:monthly.failures.length,deletedOnlyAfterReport:true}));
+ verify.close();assert.deepEqual(productionLogSnapshot(),before);console.log(JSON.stringify({source:source?'fake-host-upload':'synthetic',legacyRows:1,events:monthly.events,mismatches:monthly.mismatches,failures:monthly.failures.length,deletedOnlyAfterReport:true}));
 }
 test(process.argv[2]).catch(e=>{console.error(e);process.exitCode=1;});
