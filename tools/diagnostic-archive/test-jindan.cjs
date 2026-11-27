@@ -2,26 +2,19 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
 const {collect}=require('./jindan-archive.cjs'),legacy=require('./import-drive-diagnostics.cjs');
 
-// The active tray and its DB are outside this synthetic test. Only inspect diagnostic file metadata.
-function productionLogSnapshot() {
- const paths=[['Deojon','Jindan','diagnostics'],['ReportStudio','logs'],['Deojon','Jindan','Wpf','diagnostics']];
- return paths.flatMap(parts=>{
-   const base=path.join(process.env.LOCALAPPDATA||os.tmpdir(),...parts);
-   function snapshot(folder) {
-     return fs.readdirSync(folder,{withFileTypes:true}).flatMap(entry=>{
-       const file=path.join(folder,entry.name);
-       if(entry.isSymbolicLink())return [];
-       if(entry.isDirectory())return snapshot(file);
-       const stat=fs.statSync(file);
-       return [[parts.join('/'),path.relative(base,file),stat.size,stat.mtimeMs]];
-     });
-   }
-   return fs.existsSync(base)?snapshot(base).sort((a,b)=>a[1].localeCompare(b[1])):[];
- });
+// Run this fixture in a child whose only writable directory is its new scratch root.
+if (!process.permission) {
+ const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'jindan-archive-test-'));
+ const args=['--experimental-permission','--allow-addons','--allow-fs-read=*','--allow-fs-write='+scratch,__filename,...process.argv.slice(2)];
+ const child=require('node:child_process').spawnSync(process.execPath,args,{stdio:'inherit',env:{...process.env,JINDAN_ARCHIVE_FIXTURE_ROOT:scratch}});
+ process.exitCode=child.status??1;
+} else {
+ test(process.argv[2]).catch(e=>{console.error(e);process.exitCode=1;});
 }
 async function test(source){
- const before=productionLogSnapshot();
- const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'jindan-archive-test-'));
+ const tmp=process.env.JINDAN_ARCHIVE_FIXTURE_ROOT;
+ assert(tmp && process.permission.has('fs.write',tmp));
+ assert(!process.permission.has('fs.write',path.join(os.tmpdir(),'outside-'+path.basename(tmp))));
  if(source && fs.statSync(source).isDirectory()) {
    const root=path.join(source,'진단앱로그'),matches=[];
    for(const year of fs.readdirSync(root).filter(n=>/^\d{4}$/.test(n))) {
@@ -55,6 +48,5 @@ async function test(source){
  assert(monthly.events>=1);assert(monthly.failures.some(f=>f.flow.length));assert.equal(monthly.mismatches,2);
  const verify=legacy.openIsolatedDatabase(database);
  assert.equal(verify.prepare('SELECT COUNT(*) AS n FROM drive_diagnostic_events').get().n,1);
- verify.close();assert.deepEqual(productionLogSnapshot(),before);console.log(JSON.stringify({source:source?'fake-host-upload':'synthetic',legacyRows:1,events:monthly.events,mismatches:monthly.mismatches,failures:monthly.failures.length,deletedOnlyAfterReport:true}));
+ verify.close();console.log(JSON.stringify({source:source?'fake-host-upload':'synthetic',legacyRows:1,events:monthly.events,mismatches:monthly.mismatches,failures:monthly.failures.length,deletedOnlyAfterReport:true}));
 }
-test(process.argv[2]).catch(e=>{console.error(e);process.exitCode=1;});

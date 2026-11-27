@@ -8,6 +8,9 @@ const { APP_DATA_ROOT } = require('../../server/config/runtimeConfig.cjs');
 const sqliteModulePath = path.join(APP_DATA_ROOT, 'diagnostic-analysis', 'collector-runtime',
   `node-${process.versions.node}`, 'node_modules', 'better-sqlite3');
 function openIsolatedDatabase(file) {
+  const fixtureRoot = process.env.JINDAN_ARCHIVE_FIXTURE_ROOT;
+  if (fixtureRoot && !path.resolve(file).startsWith(path.resolve(fixtureRoot)+path.sep))
+    throw new Error('Synthetic database must be inside its scratch directory.');
   if (!fs.existsSync(sqliteModulePath)) {
     throw new Error('Collector runtime missing for Node ' + process.versions.node
       + '. Run tools/diagnostic-archive/launcher/build-collector.ps1; do not rebuild app dependencies.');
