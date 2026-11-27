@@ -13,7 +13,24 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase))
-            return TrayApplicationContext.RunSelfTest();
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var folders = new[] { @"Deojon\Jindan\diagnostics", @"ReportStudio\logs", @"Deojon\Jindan\Wpf\diagnostics" };
+            string[] Snapshot() => folders.Select(relative => Path.Combine(local, relative)).Where(Directory.Exists)
+                .SelectMany(dir => Directory.EnumerateFiles(dir, "*.jsonl")).Order(StringComparer.Ordinal)
+                .Select(file => $"{file}|{new FileInfo(file).Length}|{File.GetLastWriteTimeUtc(file).Ticks}").ToArray();
+            var before = Snapshot();
+            var scratch = Directory.CreateTempSubdirectory("osoo-tray-selftest-");
+            try
+            {
+                Environment.SetEnvironmentVariable("JINDAN_TEST_DIAGNOSTICS", scratch.FullName);
+                var result = TrayApplicationContext.RunSelfTest();
+                if (before.SequenceEqual(Snapshot())) return result;
+                Console.Error.WriteLine("Operational diagnostics changed during tray self-test.");
+                return 1;
+            }
+            finally { scratch.Delete(true); }
+        }
 
         using var singleInstance = new Mutex(true, @"Local\OsooDiagnosticTray", out var isFirstInstance);
         if (!isFirstInstance) return 0;
