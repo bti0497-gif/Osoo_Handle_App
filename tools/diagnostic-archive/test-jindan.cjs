@@ -7,9 +7,16 @@ function productionLogSnapshot() {
  const paths=[['Deojon','Jindan','diagnostics'],['ReportStudio','logs'],['Deojon','Jindan','Wpf','diagnostics']];
  return paths.flatMap(parts=>{
    const base=path.join(process.env.LOCALAPPDATA||os.tmpdir(),...parts);
-   return fs.existsSync(base)?fs.readdirSync(base).filter(n=>n.endsWith('.jsonl')).sort().map(n=>{
-     const f=fs.statSync(path.join(base,n));return [parts.join('/'),n,f.size,f.mtimeMs];
-   }):[];
+   function snapshot(folder) {
+     return fs.readdirSync(folder,{withFileTypes:true}).flatMap(entry=>{
+       const file=path.join(folder,entry.name);
+       if(entry.isSymbolicLink())return [];
+       if(entry.isDirectory())return snapshot(file);
+       const stat=fs.statSync(file);
+       return [[parts.join('/'),path.relative(base,file),stat.size,stat.mtimeMs]];
+     });
+   }
+   return fs.existsSync(base)?snapshot(base).sort((a,b)=>a[1].localeCompare(b[1])):[];
  });
 }
 async function test(source){

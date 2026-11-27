@@ -17,7 +17,7 @@ internal static class Program
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var folders = new[] { @"Deojon\Jindan\diagnostics", @"ReportStudio\logs", @"Deojon\Jindan\Wpf\diagnostics" };
             string[] Snapshot() => folders.Select(relative => Path.Combine(local, relative)).Where(Directory.Exists)
-                .SelectMany(dir => Directory.EnumerateFiles(dir, "*.jsonl")).Order(StringComparer.Ordinal)
+                .SelectMany(dir => Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })).Order(StringComparer.Ordinal)
                 .Select(file => $"{file}|{new FileInfo(file).Length}|{File.GetLastWriteTimeUtc(file).Ticks}").ToArray();
             var before = Snapshot();
             var scratch = Directory.CreateTempSubdirectory("osoo-tray-selftest-");
