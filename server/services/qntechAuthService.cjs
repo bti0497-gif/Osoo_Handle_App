@@ -73,7 +73,7 @@ function createCookieJar() {
 }
 
 function buildCredentialFingerprint(credential) {
-  return [credential.baseUrl, credential.userId, credential.password].join('|');
+  return JSON.stringify([credential.siteId, credential.baseUrl, credential.userId, credential.password]);
 }
 
 function isCachedSessionUsable(fingerprint) {
@@ -96,6 +96,7 @@ function invalidateQntechSessionCache(reason = '') {
     console.log(`[QnTECH] 세션 캐시 무효화: ${reason}`);
   }
   cachedSession = null;
+  authenticationPromise = null;
 }
 
 function httpRequest(urlString, { method = 'GET', headers = {}, body } = {}) {
@@ -176,22 +177,13 @@ async function graphqlRequest(baseUrl, cookieJar, query, variables, referer = '/
   return parsed.data;
 }
 
-function getStoredCredential(db) {
-  const credential = db.prepare(`
-    SELECT service_url, user_id, password
-    FROM web_app_credentials
-    WHERE service_key = 'water_analysis_app'
-  `).get();
-
-  if (!credential?.user_id || !credential?.password) {
+function getStoredCredential(db, siteId, candidate) {
+  const row = require('./settings/externalCredentialService.cjs').getCredential(db, 'water_analysis_app', siteId);
+  if (!row?.user_id || !(candidate ?? row.password)) {
     throw new Error('수질분석 앱 계정이 저장되어 있지 않습니다.');
   }
-
-  return {
-    baseUrl: normalizeBaseUrl(credential.service_url),
-    userId: credential.user_id,
-    password: credential.password
-  };
+  return { baseUrl: normalizeBaseUrl(row.service_url), userId: row.user_id,
+    password: candidate ?? row.password, siteId: siteId || row.site_id || '' };
 }
 
 function getConfiguredQntechSiteId(db) {
@@ -319,7 +311,7 @@ async function authenticateWithCredential(credential, fingerprint) {
   }
 
   const now = Date.now();
-  cachedSession = {
+  return {
     fingerprint,
     baseUrl: credential.baseUrl,
     cookieJar,
@@ -329,41 +321,74 @@ async function authenticateWithCredential(credential, fingerprint) {
     lastUsedAt: now
   };
 
-  return cachedSession;
+
 }
 
 async function refreshAuthenticatedSession(credential, fingerprint) {
-  if (!authenticationPromise) {
-    authenticationPromise = authenticateWithCredential(credential, fingerprint)
-      .finally(() => {
-        authenticationPromise = null;
-      });
+  if (authenticationPromise?.fingerprint === fingerprint) return authenticationPromise.pending;
+  const pending = authenticateWithCredential(credential, fingerprint);
+  authenticationPromise = { fingerprint, pending };
+  try {
+    const session = await pending;
+    if (authenticationPromise?.pending === pending) cachedSession = session;
+    return session;
+  } finally {
+    if (authenticationPromise?.pending === pending) authenticationPromise = null;
   }
+}
 
-  return authenticationPromise;
+const savingSites = new Set();
+async function verifyAndSavePassword(db, site, password) {
+  const siteId = site?.siteId;
+  if (!siteId || !site.siteName || typeof password !== 'string' || !password.trim() || password.length > 256)
+    throw new Error('현장과 새 비밀번호를 확인하세요.');
+  if (savingSites.has(siteId)) throw new Error('이미 로그인 확인 중입니다.');
+  savingSites.add(siteId);
+  try {
+    const credential = getStoredCredential(db, siteId, password);
+    if (credential.baseUrl !== DEFAULT_BASE_URL)
+      throw new Error('관리자에게 큐앤테크 공식 접속 주소 확인을 요청하세요.');
+    const fingerprint = buildCredentialFingerprint(credential);
+    const session = await authenticateWithCredential(credential, fingerprint).catch(() => {
+      throw new Error('큐앤테크 로그인 실패. 비밀번호와 네트워크를 확인하세요.');
+    });
+    const config = await reconcileConfiguredQntechSiteId(db, site).catch(() => null);
+    const qid = String(config?.qntechSiteId || '');
+    if (!qid || !session.me.sites?.some(s => String(s.id) === qid))
+      throw new Error('계정에서 이 현장을 확인할 수 없습니다. 관리자에게 현장 설정 확인을 요청하세요.');
+    const { updateLocalCredential } = require('./settings/externalCredentialService.cjs');
+    if (getStoredCredential(db, siteId, password).userId !== credential.userId)
+      throw new Error('계정이 변경되었습니다. 다시 시도하세요.');
+    db.transaction(() => updateLocalCredential(db, 'water_analysis_app', { password }, siteId))();
+    cachedSession = session;
+    const synced = await require('./sitesSheetsService.cjs').saveVerifiedWaterPassword(
+      site, qid, credential.userId, password).catch(() => false);
+    return { success: true, synced };
+  } finally { savingSites.delete(siteId); }
 }
 
 async function ensureAuthenticatedSession(db, options = {}) {
   const { forceRefresh = false } = options;
-  const credential = getStoredCredential(db);
+  const credential = getStoredCredential(db, options.siteId);
   const fingerprint = buildCredentialFingerprint(credential);
 
   if (!forceRefresh && isCachedSessionUsable(fingerprint)) {
+    const current = cachedSession;
     if (!shouldRevalidateSession()) {
-      markSessionTouched(cachedSession);
-      return { credential, session: cachedSession };
+      markSessionTouched(current);
+      return { credential, session: current };
     }
 
     try {
-      const meResult = await graphqlRequest(credential.baseUrl, cachedSession.cookieJar, ME_QUERY, {}, '/');
+      const meResult = await graphqlRequest(credential.baseUrl, current.cookieJar, ME_QUERY, {}, '/');
       if (!meResult?.me) {
         throw new Error('QnTECH 사용자 정보를 가져오지 못했습니다.');
       }
 
-      cachedSession.me = meResult.me;
-      cachedSession.lastValidatedAt = Date.now();
-      markSessionTouched(cachedSession);
-      return { credential, session: cachedSession };
+      current.me = meResult.me;
+      current.lastValidatedAt = Date.now();
+      markSessionTouched(current);
+      return { credential, session: current };
     } catch (_) {
       invalidateQntechSessionCache('cached session validation failed');
     }
@@ -388,7 +413,7 @@ function isAuthenticationError(error) {
 }
 
 async function createAuthenticatedClient(db, siteHints = {}) {
-  const { credential, session } = await ensureAuthenticatedSession(db);
+  const { credential, session } = await ensureAuthenticatedSession(db, siteHints);
   const qntechConfig = await reconcileConfiguredQntechSiteId(db, siteHints);
 
   return {
@@ -397,7 +422,7 @@ async function createAuthenticatedClient(db, siteHints = {}) {
     me: session.me,
     qntechSiteId: qntechConfig.qntechSiteId,
     graphqlRequest: async (query, variables, referer) => {
-      const active = await ensureAuthenticatedSession(db);
+      const active = await ensureAuthenticatedSession(db, siteHints);
       try {
         const result = await graphqlRequest(active.credential.baseUrl, active.session.cookieJar, query, variables, referer);
         markSessionTouched(active.session);
@@ -407,7 +432,7 @@ async function createAuthenticatedClient(db, siteHints = {}) {
           throw error;
         }
 
-        const refreshed = await ensureAuthenticatedSession(db, { forceRefresh: true });
+        const refreshed = await ensureAuthenticatedSession(db, { ...siteHints, forceRefresh: true });
         const result = await graphqlRequest(refreshed.credential.baseUrl, refreshed.session.cookieJar, query, variables, referer);
         markSessionTouched(refreshed.session);
         return result;
@@ -417,6 +442,7 @@ async function createAuthenticatedClient(db, siteHints = {}) {
 }
 
 module.exports = {
+  verifyAndSavePassword,
   createAuthenticatedClient,
   reconcileConfiguredQntechSiteId,
   httpRequest,

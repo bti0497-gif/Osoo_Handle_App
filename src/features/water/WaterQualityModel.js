@@ -13,6 +13,9 @@ const clearHistoryCache = () => {
 };
 
 export const WaterQualityModel = {
+    saveQntechPassword(password) {
+        return apiClient.post('/api/water-quality/qntech-password', { password }, { timeout: 240000, _hasRetried: true });
+    },
     async recordQntechUiDiagnostic(event, details = {}) {
         try {
             await apiClient.post('/api/auth/ui-diagnostic', {

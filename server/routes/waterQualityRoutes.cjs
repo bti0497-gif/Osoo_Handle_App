@@ -294,6 +294,18 @@ module.exports = function (db, baseDir, appDataPath) {
     }
   });
 
+  router.post('/api/water-quality/qntech-password', require('../services/activeUserSessionService.cjs').requireActiveUser, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const { verifyAndSavePassword } = require('../services/qntechAuthService.cjs');
+      res.json(await verifyAndSavePassword(db, req.siteContext, req.body?.password));
+    } catch (error) {
+      const message = /^(현장과 새|이미 로그인|수질분석 앱 계정|관리자에게 큐앤테크|큐앤테크 로그인 실패|계정에서 이 현장|계정이 변경)/.test(error.message)
+        ? error.message : '비밀번호를 저장하지 못했습니다. 관리자에게 문의하세요.';
+      res.status(400).json({ success: false, message });
+    }
+  });
+
   router.post('/api/water-quality/import-values-from-qntech', async (req, res) => {
     const { date } = req.body || {};
     try {

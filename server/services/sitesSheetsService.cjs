@@ -212,7 +212,7 @@ async function getKmscSiteSettings(sheetId) {
           if (!siteName) return null;
           return [siteName, {
             water_analysis_user_id: String(row[index['id name']] || '').trim(),
-            water_analysis_password: String(row[index.password] || '').trim(),
+            water_analysis_password: String(row[index.password] || ''),
             qntech_site_id: String(row[index.qntech_site_id] || '').trim(),
           }];
         })
@@ -462,6 +462,45 @@ async function getSites() {
 /**
  * 현장 upsert (id로 기존 행 검색 → 없으면 append, 있으면 update)
  */
+// Write only password cells for the verified account. Never replace a whole site row.
+async function saveVerifiedWaterPassword(site, qid, userId, password) {
+  if (!isSheetsConfigured()) return false;
+  const spreadsheetId = getSheetId();
+  const api = sheets.spreadsheets.values;
+  const options = { timeout: 15000, retry: false };
+  const result = await api.batchGet({ spreadsheetId, ranges: [
+    SHEET_NAME + '!A1:Z', KMSC_SHEET_NAME + '!A1:Z',
+  ] }, options);
+  const [sites, kmsc] = result.data.valueRanges.map(r => r.values || []);
+  const data = [];
+  const clean = v => String(v ?? '').trim();
+  function target(rows, tab, key, match, login, field, optional) {
+    const h = headerIndex(rows[0]);
+    if (h[key] == null || h[login] == null || h[field] == null) return false;
+    const matches = rows.slice(1).filter(r => clean(r[h[key]]) === clean(match));
+    if (!matches.length && optional) return true;
+    if (matches.length !== 1) return false;
+    const row = matches[0];
+    if (!optional && clean(row[h.site_name]) !== clean(site.siteName)) return false;
+    const id = clean(row[h[login]]);
+    const remoteId = clean(row[h.qntech_site_id]);
+    if (remoteId && remoteId !== qid) return false;
+    if (id && id !== clean(userId)) return !optional && kmsc.slice(1).some(r =>
+      clean(r[kmsc[0].indexOf('place name')]) === clean(site.siteName) &&
+      clean(r[kmsc[0].indexOf('id name')]) === clean(userId));
+    const cell = col => tab + '!' + columnLetter(col) + (rows.indexOf(row) + 1);
+    if (!id) data.push({ range: cell(h[login]), values: [[userId]] });
+    data.push({ range: cell(h[field]), values: [[password]] });
+    return true;
+  }
+  if (!target(sites, SHEET_NAME, 'id', site.siteId, 'water_analysis_user_id', 'water_analysis_password', false)
+      || !target(kmsc, KMSC_SHEET_NAME, 'place name', site.siteName, 'id name', 'password', true)) return false;
+  const saved = await api.batchUpdate({ spreadsheetId, requestBody: {
+    valueInputOption: 'RAW', data,
+  } }, options);
+  return saved.data.totalUpdatedCells === data.length;
+}
+
 async function upsertSite(site) {
   if (!isSheetsConfigured()) throw new Error('Google Sheets가 설정되지 않았습니다.');
   const sheetId = getSheetId();
@@ -541,6 +580,7 @@ async function deleteSite(id) {
 }
 
 module.exports = {
+  saveVerifiedWaterPassword,
   isSheetsConfigured,
   getSites,
   upsertSite,

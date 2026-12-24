@@ -476,6 +476,8 @@ function registerLazyApplication() {
       && pathName === '/api/roadwork-helper/diagnostic';
     const isRoadworkDataRead = method === 'GET' && pathName === ROADWORK_HELPER_DATA_PATH;
     const isTrackedRoadworkInput = method === 'POST' && TRACKED_ROADWORK_INPUT_PATHS.has(pathName);
+    // Credential checks neither change measurements nor belong in request diagnostics.
+    if (pathName === '/api/water-quality/qntech-password') return next();
     const shouldWatchMethod = method === 'POST' || method === 'PUT' || method === 'DELETE';
     const shouldWatchPath = BIGQUERY_IMMEDIATE_SYNC_PREFIXES.some((prefix) => pathName.startsWith(prefix));
     const shouldTriggerSync = shouldWatchMethod

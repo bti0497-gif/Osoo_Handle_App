@@ -225,6 +225,7 @@ function saveQntechImportSettings(db, payload = {}, defaultQntechPhotoRoot) {
 }
 
 module.exports = {
+  updateLocalCredential,
   getCredential,
   listCredentials,
   saveWebAppCredentials,

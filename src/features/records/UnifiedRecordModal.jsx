@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useUnifiedRecordViewModel } from './useUnifiedRecordViewModel';
+import QntechPasswordPanel from './QntechPasswordPanel';
 import { WaterQualityModel } from '../water/WaterQualityModel';
 import { SludgePhotoModel } from '../sludge/SludgePhotoModel';
 import SludgePhotoButton from '../sludge/SludgePhotoButton';
@@ -1390,7 +1391,7 @@ export default function UnifiedRecordModal({
         if (activeTab !== 'water') return null;
 
         return (
-            <div style={{ minHeight: 0, flex: 1, display: 'flex', flexDirection: 'column' }}>
+            <div style={{ minHeight: 0, flex: 1, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, padding: 10, borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
                     {[
                         ['manual', '수동입력'],
@@ -1533,6 +1534,8 @@ export default function UnifiedRecordModal({
                         })()}
                     </div>
                 )}
+                <QntechPasswordPanel disabled={effectiveIsImportingQntech || isSaving}
+                    onVerified={() => setWaterInputMode('qntech')} />
             </div>
         );
     };

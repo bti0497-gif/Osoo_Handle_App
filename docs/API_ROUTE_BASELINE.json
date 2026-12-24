@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "endpointCount": 182,
-  "digest": "6555cb9456a444fb5227f523defaf2c4c1877c289cd28c0b9643c19235baca54",
+  "endpointCount": 183,
+  "digest": "a72782df0545795ba6f394a2678d1310160cc015ee7c89f5059f8d39bcb1ae90",
   "endpoints": [
     {
       "method": "GET",
@@ -1398,6 +1398,14 @@
     {
       "method": "POST",
       "path": "/api/water-quality/import-values-from-qntech",
+      "module": "./routes/waterQualityRoutes.cjs",
+      "tier": 1,
+      "mutation": true,
+      "syncWatch": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/water-quality/qntech-password",
       "module": "./routes/waterQualityRoutes.cjs",
       "tier": 1,
       "mutation": true,
