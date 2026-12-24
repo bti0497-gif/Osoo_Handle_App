@@ -29,7 +29,8 @@ function planRows(rows) {
     const key = JSON.stringify([siteKey(row), row.app_version, String(row.logged_at || '').slice(0, 10), row.feature_name, row.action, row.result]);
     const group = grouped.get(key) || { siteId: row.site_id, siteName: row.site_name, version: row.app_version,
       utcDate: String(row.logged_at || '').slice(0, 10), feature: row.feature_name, action: row.action, result: row.result, count: 0 };
-    group.count += 1;
+    group.count += row.occurrence_count || 1;
+    if (row.runtime === 'dotnet') keep.add(row.id);
     grouped.set(key, group);
     const sample = representative.get(key);
     const order = `${row.logged_at || ''}\u0000${String(row.id).padStart(20, '0')}`;

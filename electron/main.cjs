@@ -1507,6 +1507,17 @@ function createTray() {
 
 // 단일 인스턴스 락: 이미 실행 중인 경우 두 번째 창은 종료하고 기존 창을 포커스한다.
 // 트레이 아이콘이 2개 뜨거나 두 프로세스가 같은 DB를 잡고 충돌하는 것을 방지한다.
+// Check before opening any window, database, updater or local server.
+if (app.isPackaged && process.platform === 'win32') {
+  const transition = require('./fieldTransition.cjs');
+  if (!transition.allowElectron(app.getPath('appData'), process.execPath)) {
+    if (!isBackgroundStartup) {
+      dialog.showErrorBox('오수처리 현장관리자', '닷넷 앱으로 전환했거나 전환 상태를 확인할 수 없습니다. 새 현장관리 앱을 실행하거나 관리자에게 문의해 주세요.');
+    }
+    app.exit(0);
+    return;
+  }
+}
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   // app.quit() is asynchronous and can still allow whenReady handlers to run.

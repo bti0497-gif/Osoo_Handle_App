@@ -15,8 +15,8 @@ using System.Threading;
 [assembly: System.Reflection.AssemblyDescription("Background watchdog for Osoo Handle App")]
 [assembly: System.Reflection.AssemblyCompany("Osoo")]
 [assembly: System.Reflection.AssemblyProduct("Osoo Handle App Watchdog")]
-[assembly: System.Reflection.AssemblyVersion("1.0.14.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.14.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.15.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.15.0")]
 
 namespace OsooWatchdog
 {
@@ -340,7 +340,7 @@ namespace OsooWatchdog
                 lastInputObservationAtTicks = now.Ticks;
                 nextInputObservationAtTicks = now.AddSeconds(30).Ticks;
             }
-            string json = "{\"version\":\"1.0.14\",\"checkedAt\":\"" + now.ToString("o") + "\",\"foregroundIsApp\":"
+            string json = "{\"version\":\"1.0.15\",\"checkedAt\":\"" + now.ToString("o") + "\",\"foregroundIsApp\":"
                 + foregroundIsApp.ToString().ToLowerInvariant()
                 + ",\"keyboardHookReady\":" + keyboardReady.ToString().ToLowerInvariant()
                 + ",\"mouseHookReady\":" + mouseReady.ToString().ToLowerInvariant()
@@ -425,7 +425,7 @@ namespace OsooWatchdog
                 string timestamp = observedAt.ToString("o", CultureInfo.InvariantCulture);
                 string windowStartedAt = new DateTime(windowStartedAtTicks, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
                 string eventJson = "{\"observation_id\":\"" + Guid.NewGuid().ToString("N") + "\""
-                    + ",\"createdAt\":\"" + timestamp + "\",\"version\":\"1.0.14\",\"watchdog_version\":\"1.0.14\""
+                    + ",\"createdAt\":\"" + timestamp + "\",\"version\":\"1.0.15\",\"watchdog_version\":\"1.0.15\""
                     + ",\"detector_version\":\"4\",\"area\":\"watchdog\",\"action\":\"remote-input-observation\""
                     + ",\"result\":\"" + overallState + "\",\"overall_state\":\"" + overallState + "\""
                     + ",\"decision_reason\":\"foreground-app-input-aggregate;origin-unverified\""
@@ -531,7 +531,7 @@ namespace OsooWatchdog
                     return 2;
                 }
 
-                Log("watchdog-start", "ok", "version=1.0.14; mode=" + (options.MonitorOnly ? "diagnostic-only" : "supervisor")
+                Log("watchdog-start", "ok", "version=1.0.15; mode=" + (options.MonitorOnly ? "diagnostic-only" : "supervisor")
                     + "; dryRun=" + options.DryRun.ToString(CultureInfo.InvariantCulture));
                 if (!options.Once) RemoteInputMonitor.Start(runtimeDirectory);
                 do
@@ -554,6 +554,17 @@ namespace OsooWatchdog
         private static void CheckOnce()
         {
             RefreshRemoteSessionState();
+
+            // Do not relaunch Electron after the operator has switched to the .NET app.
+            string roaming = options.DryRun && !String.IsNullOrWhiteSpace(options.RuntimePath)
+                ? runtimeDirectory : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string state = Path.Combine(roaming,
+                "Osoo_FieldApp_DotNet", "active-app.txt");
+            if (File.Exists(state) && File.ReadAllText(state).Trim() != "electron")
+            {
+                WriteStatus("maintenance", null, "dotnet");
+                return;
+            }
 
             string maintenanceReason;
             DateTime maintenanceExpiry;
@@ -1285,7 +1296,7 @@ namespace OsooWatchdog
             DateTime checkedAt = DateTime.UtcNow;
             string evidenceText = String.Join("; ", evidence.ToArray());
             string json = "{\n"
-                + "  \"version\": \"1.0.14\",\n"
+                + "  \"version\": \"1.0.15\",\n"
                 + "  \"checkedAt\": " + JsonString(checkedAt.ToString("o")) + ",\n"
                 + "  \"state\": " + JsonString(state) + ",\n"
                 + "  \"sessionType\": " + JsonString(sessionType) + ",\n"
@@ -1365,7 +1376,7 @@ namespace OsooWatchdog
                     + ",\"transports\":" + GetChromotingTransportsJson() + "}}";
                 string eventJson = "{\"observation_id\":" + JsonString(Guid.NewGuid().ToString("N"))
                     + ",\"createdAt\":" + JsonString(observedAt)
-                    + ",\"version\":\"1.0.14\",\"watchdog_version\":\"1.0.14\",\"detector_version\":\"4\",\"area\":\"watchdog\",\"action\":\"remote-session-detection\""
+                    + ",\"version\":\"1.0.15\",\"watchdog_version\":\"1.0.15\",\"detector_version\":\"4\",\"area\":\"watchdog\",\"action\":\"remote-session-detection\""
                     + ",\"result\":" + JsonString(overallState)
                     + ",\"overall_state\":" + JsonString(overallState)
                     + ",\"decision_reason\":" + JsonString(decisionReason)
@@ -1671,7 +1682,7 @@ namespace OsooWatchdog
             if (statusKey == lastStatusKey && now - lastStatusAt < TimeSpan.FromMinutes(1)) return;
             lastStatusKey = statusKey;
             lastStatusAt = now;
-            string json = "{\n  \"version\": \"1.0.14\",\n  \"checkedAt\": \"" + now.ToString("o") + "\",\n  \"state\": \"" + Escape(state) + "\",\n  \"appPath\": " + JsonString(appPath) + ",\n  \"maintenanceReason\": " + JsonString(reason) + "\n}";
+            string json = "{\n  \"version\": \"1.0.15\",\n  \"checkedAt\": \"" + now.ToString("o") + "\",\n  \"state\": \"" + Escape(state) + "\",\n  \"appPath\": " + JsonString(appPath) + ",\n  \"maintenanceReason\": " + JsonString(reason) + "\n}";
             AtomicWrite(Path.Combine(runtimeDirectory, "watchdog-status.json"), json);
         }
 
@@ -1691,7 +1702,7 @@ namespace OsooWatchdog
                 string createdAt = DateTime.UtcNow.ToString("o");
                 string line = createdAt + "\t" + action + "\t" + result + (String.IsNullOrEmpty(details) ? "" : "\t" + details) + Environment.NewLine;
                 File.AppendAllText(logPath, line, new UTF8Encoding(false));
-                string eventJson = "{\"createdAt\":\"" + createdAt + "\",\"version\":\"1.0.14\",\"action\":\"" + Escape(action) + "\",\"result\":\"" + Escape(result) + "\",\"details\":" + JsonString(details) + "}" + Environment.NewLine;
+                string eventJson = "{\"createdAt\":\"" + createdAt + "\",\"version\":\"1.0.15\",\"action\":\"" + Escape(action) + "\",\"result\":\"" + Escape(result) + "\",\"details\":" + JsonString(details) + "}" + Environment.NewLine;
                 File.AppendAllText(Path.Combine(runtimeDirectory, "watchdog-events.jsonl"), eventJson, new UTF8Encoding(false));
             }
             catch { }

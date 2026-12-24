@@ -3,6 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { migrate, fields, siteLabel } = require('./field-schema.cjs');
 const { APP_DATA_ROOT } = require('../../server/config/runtimeConfig.cjs');
 // Never load the app's native module: Electron builds replace its ABI.
 const sqliteModulePath = path.join(APP_DATA_ROOT, 'diagnostic-analysis', 'collector-runtime',
@@ -31,6 +32,7 @@ const SITE_PRESETS = {
 
 const DIAGNOSTIC_MIME_TYPE = 'application/vnd.google-apps.folder';
 const DIAGNOSTIC_FILE_SUFFIX = '_diagnostics.jsonl';
+const DOTNET_NAME = /^\d{4}-\d\d-\d\d_([a-f0-9]{32})_diagnostics\.jsonl$/i;
 const DEFAULT_ISSUE_LIMIT = 80;
 const ARCHIVE_DB_PATH = path.join(APP_DATA_ROOT, 'diagnostic-analysis', 'diagnostics.db');
 
@@ -65,6 +67,7 @@ function openArchiveDatabase(databasePath = ARCHIVE_DB_PATH) {
     CREATE INDEX IF NOT EXISTS idx_drive_diagnostic_events_feature
       ON drive_diagnostic_events (feature_name, action, result);
   `);
+  migrate(db);
   return db;
 }
 
@@ -208,16 +211,22 @@ function nullableString(value) {
   return String(value);
 }
 
-function persistRecords(db, fileRecords, year, month) {
+function persistRecords(db, fileRecords, year, month, stats = {}) {
+  migrate(db);
+  const existing = db.prepare(`SELECT site_id,action,logged_at,result,details_json FROM drive_diagnostic_events
+    WHERE batch_id=? AND line_number=?`);
+  stats.occurrences = 0;
   const insert = db.prepare(`
     INSERT OR IGNORE INTO drive_diagnostic_events (
       drive_file_id, source_file_name, source_year, source_month, line_number,
       record_type, logged_at, site_id, site_name, app_version, level,
-      feature_name, action, result, message, details_json
+      feature_name, action, result, message, details_json,
+      runtime, occurrence_count, batch_id, installation_id, event_day, first_seen, last_seen, total_ms
     ) VALUES (
       @driveFileId, @fileName, @year, @month, @lineNumber,
       @recordType, @loggedAt, @siteId, @siteName, @appVersion, @level,
-      @featureName, @action, @result, @message, @detailsJson
+      @featureName, @action, @result, @message, @detailsJson,
+      @runtime, @occurrences, @batchId, @installation, @day, @first, @last, @elapsed
     )
   `);
 
@@ -226,7 +235,19 @@ function persistRecords(db, fileRecords, year, month) {
     for (const { file, records } of fileRecords) {
       for (const record of records) {
         const event = record.event;
+        const metadata = fields(event);
+        if (metadata.batchId) {
+          const prior = existing.get(metadata.batchId, record.lineNumber);
+          if (prior) {
+            if (prior.site_id !== nullableString(event.site_id) || prior.action !== nullableString(event.action) ||
+                prior.logged_at !== nullableString(event.created_at) || prior.result !== nullableString(event.result) ||
+                prior.details_json !== JSON.stringify(event.details))
+              throw Error('Conflicting diagnostic batch. Original retained.');
+            continue;
+          }
+        }
         const result = insert.run({
+          ...metadata,
           driveFileId: file.id,
           fileName: file.name,
           year,
@@ -245,12 +266,13 @@ function persistRecords(db, fileRecords, year, month) {
           detailsJson: JSON.stringify(event.details === undefined ? {} : event.details),
         });
         insertedCount += result.changes;
+        stats.occurrences += result.changes * metadata.occurrences;
       }
     }
     return insertedCount;
   });
 
-  return transaction();
+  return transaction.immediate();
 }
 
 function parseDetails(value) {
@@ -275,7 +297,7 @@ function groupedCounts(rows, keyFactory) {
   const counts = new Map();
   for (const row of rows) {
     const key = keyFactory(row) || 'unknown';
-    counts.set(key, (counts.get(key) || 0) + 1);
+    counts.set(key, (counts.get(key) || 0) + (row.occurrence_count || 1));
   }
   return Object.fromEntries([...counts.entries()].sort(([left], [right]) => left.localeCompare(right)));
 }
@@ -283,18 +305,28 @@ function groupedCounts(rows, keyFactory) {
 function summarizeRows(rows, limitIssues) {
   const issues = rows.filter(isIssue);
   return {
-    eventCount: rows.length,
-    bySite: groupedCounts(rows, (row) => row.site_name || 'unknown-site'),
+    recordCount: rows.length,
+    eventCount: rows.reduce((sum,r)=>sum+(r.occurrence_count || 1),0),
+    byRuntime: groupedCounts(rows, r=>r.runtime || 'electron'),
+    bySite: groupedCounts(rows, siteLabel),
+    issuesBySite: groupedCounts(issues, siteLabel),
+    issuesByRuntime: groupedCounts(issues, r=>r.runtime || 'electron'),
     byVersion: groupedCounts(rows, (row) => row.app_version || 'unknown-version'),
     byFeature: groupedCounts(rows, (row) =>
       [row.feature_name || 'unknown-feature', row.action || 'unknown-action'].join(':')),
     byResult: groupedCounts(rows, (row) => row.result || 'no-result'),
-    issueCount: issues.length,
+    issueRecordCount: issues.length,
+    issueCount: issues.reduce((sum,r)=>sum+(r.occurrence_count || 1),0),
     issues: issues.slice(-limitIssues).map((row) => ({
       sourceFile: row.source_file_name,
       lineNumber: row.line_number,
       loggedAt: row.logged_at,
-      siteName: row.site_name,
+      siteName: siteLabel(row),
+      siteId: row.site_id,
+      runtime: row.runtime,
+      occurrences: row.occurrence_count || 1,
+      firstSeen: row.first_seen,
+      lastSeen: row.last_seen,
       appVersion: row.app_version,
       level: row.level,
       featureName: row.feature_name,
@@ -308,9 +340,10 @@ function summarizeRows(rows, limitIssues) {
 
 function readMonthlyRows(db, year, month) {
   return db.prepare(`
-    SELECT source_file_name, line_number, record_type, logged_at, site_name,
+    SELECT source_file_name, line_number, record_type, logged_at, e.site_id,
+           COALESCE(NULLIF(site_name,''),a.label) AS site_name, runtime,occurrence_count,installation_id,first_seen,last_seen,
            app_version, level, feature_name, action, result, message, details_json
-    FROM drive_diagnostic_events
+    FROM drive_diagnostic_events e LEFT JOIN diagnostic_site_aliases a ON a.site_id=e.site_id
     WHERE source_year = ? AND source_month = ?
     ORDER BY COALESCE(logged_at, imported_at), source_file_name, line_number
   `).all(year, month);
@@ -377,7 +410,7 @@ async function run(options) {
   }
 
   const drive = driveService.getDriveClient();
-  const folder = await driveService.findFolderPath(driveService.getDriveRootFolderId(), [
+  const folder = options.archiveFolder || await driveService.findFolderPath(driveService.getDriveRootFolderId(), [
     TEXT.diagnosticRoot,
     options.year,
     options.month,
@@ -386,11 +419,30 @@ async function run(options) {
 
   const files = await listDriveFiles(drive, folder.id);
   const siteNeedle = resolveSiteNeedle(options.site);
-  const diagnosticFiles = files.filter((file) =>
-    file.mimeType !== DIAGNOSTIC_MIME_TYPE &&
-    String(file.name || '').endsWith(DIAGNOSTIC_FILE_SUFFIX) &&
-    (!siteNeedle || String(file.name || '').includes(siteNeedle))
-  );
+  const diagnosticFiles = [];
+  const filteredText = new Map();
+  // The .NET filename contains a batch key instead of a site name. Match the entire
+  // file before including it, so a site-specific run cannot remove another site's file.
+  const aliases = new Map();
+  if (siteNeedle && fs.existsSync(ARCHIVE_DB_PATH)) {
+    const db = openArchiveDatabase();
+    try {
+      for (const row of db.prepare('SELECT site_id,label FROM diagnostic_site_aliases').all())
+        aliases.set(row.site_id,row.label);
+    } finally { db.close(); }
+  }
+  for (const file of files) {
+    const name=String(file.name || '');
+    if (file.mimeType===DIAGNOSTIC_MIME_TYPE || !name.endsWith(DIAGNOSTIC_FILE_SUFFIX)) continue;
+    if (siteNeedle && DOTNET_NAME.test(name)) {
+      const text=await downloadDriveText(drive,file.id);
+      const rows=parseJsonl(text);
+      if (!rows.length || !rows.every(({event})=>event.runtime==='dotnet' &&
+          (event.site_id===siteNeedle || aliases.get(event.site_id)?.includes(siteNeedle)))) continue;
+      filteredText.set(file.id,text);
+    } else if (siteNeedle && !name.includes(siteNeedle)) continue;
+    diagnosticFiles.push(file);
+  }
 
   if (options.listOnly) {
     return {
@@ -418,20 +470,28 @@ async function run(options) {
   if (downloadRoot) fs.mkdirSync(downloadRoot, { recursive: true });
   const fileRecords = [];
   for (const file of diagnosticFiles) {
-    const text = await downloadDriveText(drive, file.id);
+    const text = filteredText.get(file.id) ?? await downloadDriveText(drive, file.id);
     if (downloadRoot) fs.writeFileSync(path.join(downloadRoot, path.basename(file.name)), text, 'utf8');
-    fileRecords.push({ file, records: parseJsonl(text) });
+    const records = parseJsonl(text);
+    const batch = DOTNET_NAME.exec(file.name);
+    if (batch && (!records.length || records.some(({event}) =>
+      event.runtime !== 'dotnet' || event.details?.batch_id !== batch[1] || !event.site_id))) {
+      throw Error('Incomplete .NET diagnostic file. Original retained.');
+    }
+    fileRecords.push({ file, records });
   }
 
   const db = openArchiveDatabase();
   let report;
   let reportPath;
   try {
-    const insertedEventCount = persistRecords(db, fileRecords, options.year, options.month);
+    const stats = {};
+    const insertedEventCount = persistRecords(db, fileRecords, options.year, options.month, stats);
     const monthlyRows = readMonthlyRows(db, options.year, options.month);
     const summary = summarizeRows(monthlyRows, options.limitIssues);
     report = {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      insertedOccurrenceCount: stats.occurrences,
       generatedAt: new Date().toISOString(),
       period: { year: options.year, month: options.month },
       folder: path.posix.join(TEXT.diagnosticRoot, options.year, options.month),

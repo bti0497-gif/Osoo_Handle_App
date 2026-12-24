@@ -2,6 +2,15 @@
 
 `앱진단로그/YYYY/MM` 폴더의 JSONL 파일을 내려받아 중앙관리자 PC 전용 SQLite DB에 적재하고, 해당 월의 현장·버전·기능·결과별 집계와 오류 사례를 JSON 보고서로 만듭니다. 앱 공용 DB나 서버 테이블은 변경하지 않습니다. 이 도구는 `tools/diagnostic-archive/`에 분리되어 있으며 electron-builder의 앱 파일 목록과 `extraResources` 대상에 포함되지 않습니다.
 
+## 닷넷 로그와 이전 달 수집
+
+트레이가 사용하는 `collect-both.cjs --include-backlog`는 현재 월을 먼저 읽고 그 이전 연·월의 폴더도 확인한다. 각 월의 보고서는 해당 월 폴더에 저장한다. 일반 단일 월 CLI는 지정한 달만 읽는다. 정상 적재와 보고서 저장을 마친 파일은 기존 정리 정책을 따른다. 내용이 손상된 닷넷 묶음은 해당 월 처리를 중단하고 원본을 남긴다.
+
+- 첫 실행 때 기존 SQLite 테이블에 `runtime`, `occurrence_count`, `batch_id`, `installation_id`, `event_day`, `first_seen`, `last_seen`, `total_ms`를 추가한다. 기존 Electron 행은 발생 횟수 1로 취급한다. 닷넷 묶음은 Drive 파일 ID가 달라져도 묶음 ID와 줄 번호가 같으면 다시 합산하지 않는다.
+- 보고서 형식 2에서 `recordCount`와 `issueRecordCount`는 저장된 행 수다. `eventCount`, `issueCount`와 현장·런타임·기능별 집계는 발생 횟수의 합이다. 트레이의 적재 건수도 해당 수집에서 새로 추가된 발생 횟수다.
+- 닷넷은 현장명을 보내지 않는다. 로그인 전에는 설치별로, 로그인 후에는 비식별 현장 키별로 표시한다. 관리자 PC의 `diagnostic_site_aliases(site_id,label)`에 등록한 이름은 이후 보고서에서 표시하며 `--site` 필터에 사용할 수 있다. 이름을 등록하지 않아도 해당 키 전체로 필터링할 수 있다.
+- `test-dotnet.cjs`는 수집 전용 Node로 실행한다. 가상 Drive와 임시 DB를 사용해 마이그레이션, 연도 경계, 필터, 중복·충돌 및 오류 집계를 시험한다.
+
 ## 실행
 
 프로젝트 루트에서 실행합니다.
